@@ -29,6 +29,8 @@ output "alarm_arns" {
     { for k, v in module.ec2_network_errors_warn : "ec2-network-errors-warn-${k}" => v.cloudwatch_metric_alarm_arn },
     { for k, v in module.ec2_network_errors_crit : "ec2-network-errors-crit-${k}" => v.cloudwatch_metric_alarm_arn },
     { for k, v in module.ec2_status_check_failed : "ec2-status-check-${k}" => v.cloudwatch_metric_alarm_arn },
+    { for k, v in module.ec2_guest_heartbeat : "ec2-guest-heartbeat-${k}" => v.cloudwatch_metric_alarm_arn },
+    { for k, v in module.ecs_service_down : "ecs-service-down-${k}" => v.cloudwatch_metric_alarm_arn },
     { for k, v in module.lambda_error_rate_warn : "lambda-error-rate-warn-${k}" => v.cloudwatch_metric_alarm_arn },
     { for k, v in module.lambda_error_rate_crit : "lambda-error-rate-crit-${k}" => v.cloudwatch_metric_alarm_arn },
     { for k, v in module.lambda_duration_warn : "lambda-duration-warn-${k}" => v.cloudwatch_metric_alarm_arn },

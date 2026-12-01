@@ -26,6 +26,8 @@ which consumes the `alarm_arns` output from this module.
 | EC2 disk I/O wait | `CWAgent` `cpu_usage_iowait` (Linux, system-wide) / `PhysicalDisk % Disk Time` on the `_Total` aggregate (Windows) | warn (>=20%) / crit (>=40%) |
 | EC2 network interface errors | `CWAgent` `net_err_in`/`net_err_out` (Linux) / `Packets Received/Outbound Errors` (Windows) | warn / crit (configurable counts) |
 | EC2 status check failed | `AWS/EC2` `StatusCheckFailed` | single tier |
+| EC2 guest heartbeat (opt-in, `ec2_guest_heartbeat_enabled`) | `CWAgent` memory metric `SampleCount` < 1, missing = breaching | crit (15min silence) |
+| ECS service down (opt-in, `ecs_service_down_enabled`) | `ECS/ContainerInsights` `DesiredTaskCount` >= 1 AND `RunningTaskCount` < 1 (metric math, schedule-safe, missing = notBreaching) | crit (5min) |
 | Lambda error rate | `AWS/Lambda` `Errors`/`Invocations` (metric math) | warn (>=1%) / crit (>=5%) |
 | Lambda duration | `AWS/Lambda` `Duration` (p95, % of timeout) | warn (>=75%) / crit (>=90%) |
 | Lambda throttles | `AWS/Lambda` `Throttles` | single tier |
@@ -242,6 +244,12 @@ module "cloudwatch_alarms" {
 | `ec2_linux_network_interface_name` | Linux network interface name for net_err_in/net_err_out | `string` | `"ens5"` | no |
 | `ec2_status_check_period_seconds` | EC2 status check evaluation window (seconds) | `number` | `60` | no |
 | `ec2_status_check_evaluation_periods` | EC2 status check number of periods | `number` | `2` | no |
+| `ec2_guest_heartbeat_enabled` | Create per-instance guest-heartbeat alarms (opt out per instance with `enable_guest_heartbeat = false`) | `bool` | `false` | no |
+| `ec2_guest_heartbeat_period_seconds` | Heartbeat window (seconds) | `number` | `300` | no |
+| `ec2_guest_heartbeat_evaluation_periods` | Silent windows before alarming | `number` | `3` | no |
+| `ecs_service_down_enabled` | Create per-service service-down alarms (exclude services via the cluster's `running_task_exclude`) | `bool` | `false` | no |
+| `ecs_service_down_period_seconds` | RunningTaskCount window (seconds) | `number` | `60` | no |
+| `ecs_service_down_evaluation_periods` | Windows below 1 running task before alarming | `number` | `5` | no |
 | `lambda_error_rate_period_seconds` | Lambda error rate evaluation window (seconds) | `number` | `300` | no |
 | `lambda_error_rate_evaluation_periods` | Lambda error rate number of periods | `number` | `1` | no |
 | `lambda_error_rate_warn_percent` | Lambda error rate warn threshold (%) | `number` | `1` | no |

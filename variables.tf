@@ -71,12 +71,17 @@ variable "ecs_clusters" {
     ClusterArn and the literal "service:<name>" group string, not a plain
     cluster/service name pair. Get it from the sibling metrics module's
     invocation in the same account, or `aws ecs describe-clusters`.
+
+    `running_task_exclude` lists services in `services` that must NOT get the
+    optional service-down alarm (`ecs_service_down_enabled`) - e.g. services
+    deliberately scaled to desired=0 in non-prod. Defaults to `[]`.
   EOT
   type = map(object({
-    create       = bool
-    cluster_name = string
-    cluster_arn  = string
-    services     = list(string)
+    create               = bool
+    cluster_name         = string
+    cluster_arn          = string
+    services             = list(string)
+    running_task_exclude = optional(list(string), [])
   }))
 }
 
@@ -142,6 +147,10 @@ variable "ec2_instances" {
     - `enable_network_errors`: gates the network-error-counter alarm (works
       on both OSes as of msi-terraform-cloudwatch-agent >= v0.2.7). Default
       `true`.
+    - `enable_guest_heartbeat`: gates the guest-heartbeat alarm, only when
+      `ec2_guest_heartbeat_enabled = true`. Set `false` for instances that
+      are legitimately stopped for long stretches (scheduled/intermittent
+      workloads) or that don't run the CloudWatch Agent. Default `true`.
   EOT
   type = map(object({
     instance_id    = string
@@ -151,9 +160,10 @@ variable "ec2_instances" {
       path   = string
       fstype = string
     })), [])
-    enable_memory         = optional(bool, true)
-    enable_diskio         = optional(bool, true)
-    enable_network_errors = optional(bool, true)
+    enable_memory          = optional(bool, true)
+    enable_diskio          = optional(bool, true)
+    enable_network_errors  = optional(bool, true)
+    enable_guest_heartbeat = optional(bool, true)
   }))
   default = {}
 
@@ -616,6 +626,71 @@ variable "ec2_status_check_evaluation_periods" {
   description = "Number of consecutive windows StatusCheckFailed must be non-zero before alarming."
   type        = number
   default     = 2
+}
+
+###############################################################################
+# Threshold configuration - EC2 guest heartbeat (opt-in)
+###############################################################################
+
+variable "ec2_guest_heartbeat_enabled" {
+  description = <<-EOT
+    Create a per-instance guest-heartbeat alarm. EC2 status checks keep
+    passing when the Windows/Linux guest hangs or its agents die (the
+    hypervisor-level checks only see the NIC/instance), and the memory/disk
+    alarms use treat_missing_data = "missing" so they silently drop to
+    INSUFFICIENT_DATA. This alarm fires when the CloudWatch Agent's memory
+    metric stops arriving (treat_missing_data = "breaching"), which is the
+    earliest reliable signal that the guest stopped. Requires the CloudWatch
+    Agent on the instance; opt individual instances out with
+    `enable_guest_heartbeat = false`.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "ec2_guest_heartbeat_period_seconds" {
+  description = "Window (seconds) for counting CloudWatch Agent datapoints. Must be >= the agent's metrics_collection_interval."
+  type        = number
+  default     = 300
+}
+
+variable "ec2_guest_heartbeat_evaluation_periods" {
+  description = "Consecutive windows with no agent datapoints before alarming (default 3 x 5min = 15min of silence)."
+  type        = number
+  default     = 3
+}
+
+###############################################################################
+# Threshold configuration - ECS service down (opt-in)
+###############################################################################
+
+variable "ecs_service_down_enabled" {
+  description = <<-EOT
+    Create a per-service "service down" alarm on ECS/ContainerInsights:
+    fires when DesiredTaskCount >= 1 but RunningTaskCount < 1 (metric math),
+    treat_missing_data = "notBreaching", for every service in `ecs_clusters`
+    not listed in its cluster's `running_task_exclude`. Requires Container
+    Insights on the cluster. Safe with scheduled scale-to-zero (Application
+    Auto Scaling scheduled actions): Container Insights goes silent for a
+    service at desired=0, so off-hours shutdowns never alarm, while a service
+    that should be up with no running tasks (crash, failed deploy, failed
+    morning scale-up) does. Catches what the CPU/memory alarms
+    (treat_missing_data = "missing") and restart alarms cannot.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "ecs_service_down_period_seconds" {
+  description = "Window (seconds) over which RunningTaskCount is evaluated."
+  type        = number
+  default     = 60
+}
+
+variable "ecs_service_down_evaluation_periods" {
+  description = "Consecutive windows with RunningTaskCount < 1 (or missing) before alarming."
+  type        = number
+  default     = 5
 }
 
 ###############################################################################

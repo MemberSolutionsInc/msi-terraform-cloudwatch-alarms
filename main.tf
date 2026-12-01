@@ -12,6 +12,28 @@ locals {
   ])
   ecs_services_map = { for svc in local.ecs_services : svc.key => svc }
 
+  # Service-down alarms: every service not excluded for its cluster. Excluded
+  # services are typically intentionally scaled to desired=0.
+  ecs_service_down_clusters = var.ecs_service_down_enabled ? {
+    for cluster_key, cluster in var.ecs_clusters :
+    cluster_key => cluster if cluster.create
+  } : {}
+  ecs_service_down_services = {
+    for svc in flatten([
+      for cluster_key, cluster in local.ecs_service_down_clusters : [
+        for service_name in cluster.services : {
+          key          = "${cluster_key}-${service_name}"
+          cluster_name = cluster.cluster_name
+          service_name = service_name
+        } if !contains(cluster.running_task_exclude, service_name)
+      ]
+    ]) : svc.key => svc
+  }
+
+  ec2_guest_heartbeat_instances = var.ec2_guest_heartbeat_enabled ? {
+    for k, v in var.ec2_instances : k => v if v.enable_guest_heartbeat
+  } : {}
+
   # Per-alarm severity override: applied on top of the caller-supplied
   # mandatory tags so the crit alarm always says severity=critical and the
   # warn alarm always says severity=warning, regardless of what the caller
@@ -949,6 +971,113 @@ module "ec2_status_check_failed" {
   ok_actions    = []
 
   tags = var.tags
+}
+
+###############################################################################
+# EC2 guest heartbeat - catches a hung guest OS / dead agents that status
+# checks miss (StatusCheckFailed only covers the hypervisor-visible NIC and
+# instance reachability). Counts CloudWatch Agent datapoints of the same
+# memory metric the memory alarm uses; zero datapoints (or missing data)
+# breaches. Opt-in via ec2_guest_heartbeat_enabled. Note a stopped instance
+# also breaches - opt such instances out with enable_guest_heartbeat=false.
+###############################################################################
+
+module "ec2_guest_heartbeat" {
+  source   = "terraform-aws-modules/cloudwatch/aws//modules/metric-alarm"
+  version  = "5.7.1"
+  for_each = local.ec2_guest_heartbeat_instances
+
+  alarm_name          = "EC2GuestHeartbeat-${each.key}"
+  alarm_description   = "Triggers when instance ${each.value.instance_id} stops publishing CloudWatch Agent metrics for ${var.ec2_guest_heartbeat_evaluation_periods * var.ec2_guest_heartbeat_period_seconds / 60} minutes - the guest OS or its agents are down/hung even if EC2 status checks pass"
+  namespace           = "CWAgent"
+  metric_name         = each.value.os_type == "windows" ? "Memory % Committed Bytes In Use" : "mem_used_percent"
+  statistic           = "SampleCount"
+  period              = var.ec2_guest_heartbeat_period_seconds
+  evaluation_periods  = var.ec2_guest_heartbeat_evaluation_periods
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+
+  dimensions = each.value.os_type == "windows" ? {
+    InstanceId = each.value.instance_id
+    objectname = "Memory"
+    } : {
+    InstanceId = each.value.instance_id
+  }
+
+  alarm_actions = [var.sns_topic_arns.critical_alarm_arn]
+  ok_actions    = []
+
+  tags = local.tags_crit
+}
+
+###############################################################################
+# ECS service down - DesiredTaskCount >= 1 but RunningTaskCount < 1 for
+# several consecutive minutes (metric math, ECS/ContainerInsights). Safe with
+# scheduled scale-to-zero: a service whose desired count is 0 never alarms.
+# Opt-in via ecs_service_down_enabled; running_task_exclude remains available
+# for services that should never be alarmed at all.
+###############################################################################
+
+module "ecs_service_down" {
+  source   = "terraform-aws-modules/cloudwatch/aws//modules/metric-alarm"
+  version  = "5.7.1"
+  for_each = local.ecs_service_down_services
+
+  alarm_name          = "ServiceDown-${each.value.cluster_name}-${each.value.service_name}"
+  alarm_description   = "Triggers when ECS service ${each.value.service_name} in cluster ${each.value.cluster_name} wants at least one task (DesiredTaskCount >= 1) but has none running for ${var.ecs_service_down_evaluation_periods * var.ecs_service_down_period_seconds / 60} minutes. Does not fire for services scaled to 0 (scheduled shutdowns / desired=0)."
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = var.ecs_service_down_evaluation_periods
+  threshold           = 1
+
+  # Schedule-aware: Container Insights emits a final Desired=0/Running=0
+  # datapoint when a service is scaled to zero (Application Auto Scaling
+  # scheduled actions) and then NO data until it scales back up. So the
+  # alarm is the metric-math condition "desired >= 1 AND running < 1", and
+  # missing data is notBreaching - an off-hours/scaled-to-zero service is
+  # silent, but a service that is supposed to be up and has no running
+  # tasks (crash, failed deploy, failed morning scale-up) breaches.
+  treat_missing_data = "notBreaching"
+
+  metric_query = [
+    {
+      id          = "service_down"
+      expression  = "IF(desired >= 1 AND running < 1, 1, 0)"
+      label       = "ServiceDown"
+      return_data = "true"
+    },
+    {
+      id = "desired"
+      metric = [{
+        metric_name = "DesiredTaskCount"
+        namespace   = "ECS/ContainerInsights"
+        period      = var.ecs_service_down_period_seconds
+        stat        = "Minimum"
+        dimensions = {
+          ClusterName = each.value.cluster_name
+          ServiceName = each.value.service_name
+        }
+      }]
+    },
+    {
+      id = "running"
+      metric = [{
+        metric_name = "RunningTaskCount"
+        namespace   = "ECS/ContainerInsights"
+        period      = var.ecs_service_down_period_seconds
+        stat        = "Minimum"
+        dimensions = {
+          ClusterName = each.value.cluster_name
+          ServiceName = each.value.service_name
+        }
+      }]
+    },
+  ]
+
+  alarm_actions = [var.sns_topic_arns.critical_alarm_arn]
+  ok_actions    = []
+
+  tags = local.tags_crit
 }
 
 ###############################################################################
